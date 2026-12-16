@@ -12,7 +12,7 @@ Public searches work without an API key or configuration file.
 
 ![Rulezet terminal demo showing an EICAR search, the Trellix rule and a local YARA match](docs/images/rulezet-eicar.gif)
 
-[Try the EICAR demo](#test-yara-with-eicar) · [Watch the Mirai search and scan](docs/images/rulezet-mirai.gif)
+[Try the EICAR demo](#test-yara-with-eicar)
 
 ## Quick start
 
@@ -40,15 +40,15 @@ Add `--limit 10` to the download to cap it too.
 
 | Goal | Command |
 | --- | --- |
-| Count matches across all formats | `./rulezet.py --search mirai` |
-| List titles, authors and upstream sources | `./rulezet.py --search mirai --list --limit 10` |
-| Read one YARA rule | `./rulezet.py --yara mirai --print-rules --limit 1` |
-| Combine YARA rules in one file | `./rulezet.py --yara mirai --save mirai.yar` |
-| Write one file per match | `./rulezet.py --search mirai --save-dir downloads/mirai` |
+| Count matches across all formats | `./rulezet.py --search quakbot` |
+| List titles, authors and upstream sources | `./rulezet.py --search quakbot --list --limit 10` |
+| Read one YARA rule | `./rulezet.py --yara quakbot --print-rules --limit 1` |
+| Combine YARA rules in one file | `./rulezet.py --yara quakbot --save quakbot.yar` |
+| Write one file per match | `./rulezet.py --search quakbot --save-dir downloads/quakbot` |
 
 `--save FILE`, `-o FILE` and `--output-file FILE` are equivalent. Use
 `--save-dir DIR` for Plum or mixed formats. A format shortcut such as
-`--yara mirai` downloads rules by default. Both `--yara` and `-yara` work.
+`--yara quakbot` downloads rules by default. Both `--yara` and `-yara` work.
 
 ## Help by topic
 
@@ -413,8 +413,8 @@ standalone installation, copy `rulezet.py` and select the format explicitly.
 
 | Previous command | Equivalent command |
 | --- | --- |
-| `bin/rulezet-yara.py --search mirai --print-rules` | `./rulezet.py --search mirai --format yara --print-rules` |
-| `bin/rulezet-suricata.py --search mirai --print-rules` | `./rulezet.py --search mirai --format suricata --print-rules` |
+| `bin/rulezet-yara.py --search quakbot --print-rules` | `./rulezet.py --search quakbot --format yara --print-rules` |
+| `bin/rulezet-suricata.py --search quakbot --print-rules` | `./rulezet.py --search quakbot --format suricata --print-rules` |
 
 ## Exit codes and tests
 

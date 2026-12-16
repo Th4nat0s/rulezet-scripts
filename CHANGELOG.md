@@ -6,7 +6,7 @@
 
 ### Added
 
-- Show a local EICAR detection and a Mirai rule search in animated CLI demos.
+- Show a local EICAR detection in an animated CLI demo.
 - Group query options under `help search` and output, scan and Suricata
   options under `help output`. Keep `--help` for the complete reference.
 - Support public and authenticated author filtering. Add authenticated
