@@ -8,7 +8,7 @@ Use [rulezet.py](rulezet.py) to search [Rulezet](https://rulezet.org/),
 export detection rules, scan files with YARA and inspect captures with Suricata.
 Public searches work without an API key or configuration file.
 
-[Quick start](#quick-start) · [Search examples](#search-examples) · [Formats](#supported-formats) · [Configuration](#optional-configuration) · [YARA](#scan-with-yara) · [Suricata](#scan-a-capture-with-suricata) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Search examples](#search-examples) · [Exclude rules](#exclude-rules-for-one-command) · [Formats](#supported-formats) · [Configuration](#optional-configuration) · [YARA](#scan-with-yara) · [Suricata](#scan-a-capture-with-suricata) · [Changelog](CHANGELOG.md)
 
 ![Rulezet terminal demo showing an EICAR search, the Trellix rule and a local YARA match](docs/images/rulezet-eicar.gif)
 
@@ -44,6 +44,8 @@ Add `--limit 10` to the download to cap it too.
 | List titles, authors and upstream sources | `./rulezet.py --search quakbot --list --limit 10` |
 | Read one YARA rule | `./rulezet.py --yara quakbot --print-rules --limit 1` |
 | Combine YARA rules in one file | `./rulezet.py --yara quakbot --save quakbot.yar` |
+| [Scan a directory with YARA](#scan-with-yara) | `./rulezet.py --yara quakbot --yarascan ./samples --recursive` |
+| [Scan a PCAP with Suricata](#scan-a-capture-with-suricata) | `./rulezet.py --suricata quakbot --suricatascan capture.pcap` |
 | Write one file per match | `./rulezet.py --search quakbot --save-dir downloads/quakbot` |
 
 `--save FILE`, `-o FILE` and `--output-file FILE` are equivalent. Use
@@ -271,6 +273,68 @@ suppresses that implicit download.
 `--yarascan` and output paths ending in `.yar` or `.yara` imply YARA.
 Suricata-specific actions imply Suricata.
 
+## Exclude rules for one command
+
+Pass `--exclude-rule` once per rule. It works without an API key and only
+affects the current command. The CLI compares full values, ignoring case.
+
+| Value to pass | Where to find it | Scope |
+| --- | --- | --- |
+| Rulezet UUID | `UUID` in YARA output or `# uuid` in Suricata output from `--print-rules` | One Rulezet entry |
+| Rulezet title | Second column of `--list` | All entries with that title |
+| YARA identifier | Name after `rule` in the source or `in rule` in a YARA warning | Every YARA source declaring that name |
+
+### Skip a YARA rule by name
+
+Preview the remaining rules, then scan the directory recursively with a
+30-second timeout per file. Replace `./samples` with your directory.
+
+```bash
+./rulezet.py --yara cve-2026 --list --exclude-rule CVE_2026_28466_OpenClaw_Malicious_Payload
+./rulezet.py --search cve-2026 --yarascan ./samples --recursive --scan-timeout 30 --exclude-rule CVE_2026_28466_OpenClaw_Malicious_Payload
+```
+
+If one source declares several YARA rules, excluding any of them skips the
+whole source before compilation. This removes its detection coverage for
+that scan.
+
+### Skip one UUID or several entries
+
+[Inspect a rule by UUID](#view-a-rule-by-uuid) to confirm its identity.
+The first command below excludes the `capa_bin_files` entry shown in that
+example. The second also excludes a rule by name.
+
+```bash
+./rulezet.py --yara capa --list --exclude-rule 49a8a34f-8808-4265-9d3f-db432e341514
+./rulezet.py --yara capa --yarascan ./samples --exclude-rule 49a8a34f-8808-4265-9d3f-db432e341514 --exclude-rule "Another rule title"
+```
+
+Replace `"Another rule title"` with a title from your results. Quote titles
+that contain spaces or commas. A comma stays part of the title.
+
+### Skip a Suricata rule
+
+Copy the value after `# uuid` from the first command into the second.
+Use the Rulezet UUID here, since the CLI does not filter by Suricata SID.
+
+```bash
+./rulezet.py --suricata quakbot --print-rules --limit 5
+./rulezet.py --suricata quakbot --suricatascan capture.pcap --exclude-rule "RULEZET_UUID"
+```
+
+### Verify exclusions
+
+The CLI applies `--limit` before local exclusions. If you collect 10 entries
+and exclude two, the CLI uses the remaining eight. It reports the count on
+stderr as `[+] Excluded 2 rule(s)`. If a value matches nothing, the CLI
+warns on stderr and continues with the remaining rules. Check the spelling
+and the collection limit if you expected a match.
+
+Exclusions apply to listings, printed rules, exports, scans and Suricata
+updates. If all entries are excluded, the CLI skips scans and deployment
+commands, leaves existing files untouched and uses the
+[empty search exit code](#exit-codes-and-tests).
+
 ## Supported formats
 
 See the [Rulezet format catalogue](https://rulezet.org/rule/formats).
@@ -380,26 +444,9 @@ not mean the rule matched. Look for `rule=...` in the report. The CLI's
 `--limit` controls how many rules are collected, not how many occurrences
 YARA records. See [YARA scan warnings](https://yara.readthedocs.io/en/stable/yarapython.html).
 
-### Exclude rules for one command
-
-Use `--exclude-rule` with the YARA identifier from a warning, the Rulezet
-title or the UUID shown by `--print-rules`. Repeat it to exclude several
-entries. Quote titles that contain spaces or commas.
-
-```bash
-./rulezet.py --search cve-2026 --yarascan ./samples --recursive --scan-timeout 30 --exclude-rule CVE_2026_28466_OpenClaw_Malicious_Payload
-./rulezet.py --yara capa --yarascan ./samples --exclude-rule 49a8a34f-8808-4265-9d3f-db432e341514 --exclude-rule "Another rule title"
-```
-
-Matching uses the full value and ignores case. A name can match multiple
-entries. Use a UUID to select one. If a source contains several YARA rules,
-a matching identifier excludes that entire source.
-
-The CLI applies exclusions locally after `--limit` and before listing,
-exporting, compiling or scanning. Excluded entries still count toward the
-limit. A warning on stderr identifies any selector that matched nothing.
-This also works with `--suricatascan` using a Rulezet title or UUID.
-Excluding a rule removes its detection coverage for that command.
+To skip a rule that produces this warning, [exclude it by its YARA identifier](#exclude-rules-for-one-command).
+For example, use the name after `in rule` in the warning. A string such as
+`$base64_payload` identifies a pattern inside the rule and cannot select the rule itself.
 
 ### Test YARA with EICAR
 
@@ -431,6 +478,7 @@ The capture stays on your machine.
 ./rulezet.py --search quakbot --suricatascan capture.pcap > alerts.txt
 ```
 
+To skip a signature, [exclude its Rulezet UUID or title](#skip-a-suricata-rule).
 Both scan commands select Suricata rules. The CLI passes the capture to
 `suricata -r` and loads only the collected signatures with `-S`. It prints
 alerts to stdout and diagnostics to stderr. Temporary rules and logs are
