@@ -32,6 +32,9 @@ Always use the `caveman` skill at the start of each session.
 ## Branches and releases
 
 - Develop on `dev`. Keep `main` at the latest stable release.
+- When pushing AI-assisted changes, disclose AI assistance in the commit
+  message and name the model used for that work. Use the trailer
+  `AI-assisted-by: OpenAI Codex (<model name>)` with the actual model name.
 - At release time, promote the tested revision from `dev` to `main` and tag
   the stable commit on `main` as `YYYYMM.NN`. Use the release year and month
   for `YYYYMM`. Start `NN` at `01` each month and increment it by one for
