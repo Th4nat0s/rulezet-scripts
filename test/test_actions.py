@@ -186,7 +186,7 @@ class ActionTests(unittest.TestCase):
         Path("files/dir").mkdir(parents=True)
         Path("files/no-match").write_bytes(b"nothing")
         Path("files/dir/match").write_bytes(b"example")
-        args = ["--search", "demo", "--run", "files", "--fast", "--scan-timeout", "5"]
+        args = ["--search", "demo", "--yarascan", "files", "--fast", "--scan-timeout", "5"]
         self.assertEqual(rulezet.main(args), 0)
         self.assertIn("No matches", self.err.getvalue())
         self.assertEqual(rulezet.main([*args, "--recursive", "--json", "--print-rules"]), 0)
@@ -211,7 +211,7 @@ class ActionTests(unittest.TestCase):
         """Single-file scans show text results and fail for missing or unusable inputs."""
         Path("sample").write_bytes(b"example")
         self.serve({"format": "yara", "content": YARA_SOURCE})
-        args = ["--search", "demo", "--run"]
+        args = ["--search", "demo", "--yarascan"]
         self.assertEqual(rulezet.main([*args, "sample"]), 0)
         self.assertIn("rule=Example", self.err.getvalue())
         self.assertEqual(rulezet.main([*args, "missing"]), 1)
@@ -227,7 +227,7 @@ class ActionTests(unittest.TestCase):
         args = [
             "--search",
             "demo",
-            "--run",
+            "--yarascan",
             "sample",
             "--json",
             "--fast",
@@ -252,10 +252,10 @@ class ActionTests(unittest.TestCase):
     def test_invalid_actions(self):
         """Reject conflicting actions and missing search text before any request."""
         for options in (
-            ["--format", "sigma", "--run", "sample"],
+            ["--format", "sigma", "--yarascan", "sample"],
             ["--format", "yara", "--reload-command", "command"],
             ["-suricata", "other"],
-            ["--scan-timeout", "0", "--run", "dir"],
+            ["--scan-timeout", "0", "--yarascan", "dir"],
         ):
             with self.subTest(options=options), self.assertRaises(SystemExit) as caught:
                 rulezet.main(["--search", "word", *options])

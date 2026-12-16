@@ -24,6 +24,14 @@ class FilterTests(unittest.TestCase):
         self.err = self.enterContext(redirect_stderr(io.StringIO()))
         self.enterContext(redirect_stdout(io.StringIO()))
 
+    def test_scan_alias(self):
+        """Keep legacy scan commands compatible with the documented option."""
+        query = ["--search", "demo"]
+        current = rulezet.parse_args([*query, "--yarascan", "sample"])
+        self.assertEqual(current.format, "yara")
+        self.assertEqual(current.run, Path("sample"))
+        self.assertEqual(current, rulezet.parse_args([*query, "--run", "sample"]))
+
     def test_public_author(self):
         """Preserve author and query across the legacy endpoint fallback."""
         self.send.side_effect = [
@@ -135,6 +143,8 @@ class FilterTests(unittest.TestCase):
             search = help_text("help", "search")
             output = help_text("help", "output")
             full = help_text("--help")
+            self.assertNotIn("--run", full)
+            self.assertNotIn("--run", output)
             self.assertEqual(help_text("--help", "output"), output)
             self.assertEqual(help_text("help"), full)
             for option in (
@@ -155,7 +165,8 @@ class FilterTests(unittest.TestCase):
                 "--print-rules",
                 "--save",
                 "--save-dir",
-                "--run",
+                "--yarascan",
+                "--suricatascan",
                 "--json",
                 "--reload-command",
             ):

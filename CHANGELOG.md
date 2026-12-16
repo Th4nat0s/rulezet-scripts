@@ -6,6 +6,7 @@
 
 ### Added
 
+- Scan a local packet capture with `--suricatascan PCAP` and print Suricata alerts.
 - Show a local EICAR detection in an animated CLI demo.
 - Group query options under `help search` and output, scan and Suricata
   options under `help output`. Keep `--help` for the complete reference.
@@ -26,6 +27,7 @@
 
 ### Changed
 
+- Rename the YARA scan option to `--yarascan PATH`. Keep `--run` as a hidden alias for existing scripts.
 - Show two QuakBot examples and the full help command when invoked without
   arguments. Accept `--save FILE` as an alias for `-o FILE`.
 - Search across formats by default on the main CLI for public and private queries.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Search Rulezet, export detection rules, scan with YARA or update Suricata."""
+"""Search Rulezet, export detection rules, scan with YARA or Suricata, or update Suricata."""
 
 from __future__ import annotations
 
@@ -54,6 +54,11 @@ FORMATS = {
     "zeek": "zeek",
     "no format": "txt",
 }
+
+
+def _notice(message: str) -> None:
+    """Keep progress and diagnostics separate from machine-readable output."""
+    print(message, file=sys.stderr)
 
 
 def find_config() -> Path | None:
@@ -401,10 +406,7 @@ class Rulezet:
             yield entries
             if not limit:
                 if more or next(matches, None) is not None:
-                    print(
-                        "[!] Rule limit reached. Results may be incomplete. Raise --limit.",
-                        file=sys.stderr,
-                    )
+                    _notice("[!] Rule limit reached. Results may be incomplete. Raise --limit.")
                 return
             if not more:
                 return
@@ -444,7 +446,7 @@ def write_file(path: Path, text: str, kind: str, config: Path | None) -> None:
         temporary.replace(path)
 
 
-def save_rules(rules: list[RuleEntry], save_dir: Path, config: Path | None) -> Iterator[Path]:
+def save_rules(rules, save_dir: Path, config: Path | None, capture=None) -> Iterator[Path]:
     """Write each hit separately, disambiguating collisions after sanitization."""
     used = set()
     for rule in rules:
@@ -458,6 +460,8 @@ def save_rules(rules: list[RuleEntry], save_dir: Path, config: Path | None) -> I
             name = f"{stem}_{index}"
         used.add(name)
         path = save_dir / f"{name}.{FORMATS[rule.format]}"
+        if capture and capture.resolve() == path.resolve():
+            raise ValueError("Cannot overwrite the capture with --save-dir")
         write_file(path, rule.content, rule.format, config)
         yield path
 
@@ -525,12 +529,7 @@ def list_rules(rules: Iterator[RuleEntry], start: int, *, diagnostic: bool = Fal
         path = field_text(rule.github_path)
         if path.lower().startswith(("https://", "http://")):
             source = path
-        fields = [
-            f"{index}. [{rule.format}]",
-            title,
-            author,
-            source or path or "unavailable",
-        ]
+        fields = [f"{index}. [{rule.format}]", title, author, source or path or "unavailable"]
         print(" | ".join(fields), file=output, flush=True)
 
 
@@ -606,7 +605,7 @@ def compile_yara_rules(rules: list[RuleEntry]):
     try:
         yara = importlib.import_module("yara")
     except ImportError as exc:
-        raise RuntimeError("Install yara-python to use --run") from exc
+        raise RuntimeError("Install yara-python to use --yarascan") from exc
     entries = {
         f"rulezet_{index}_{sanitize_filename(rule.uuid or rule.title)}": rule
         for index, rule in enumerate(rules, 1)
@@ -684,39 +683,56 @@ def run_scan(rules: list[RuleEntry], args: argparse.Namespace) -> None:
         print(json.dumps(report, indent=2))
         return
     if not report["matches"]:
-        print("[+] No matches.", file=sys.stderr)
+        _notice("[+] No matches.")
     for result in report["matches"]:
         if "error" in result:
-            print(
-                f"  - {_log_value(result['file'])}: ERROR: {_log_value(result['error'])}",
-                file=sys.stderr,
-            )
+            _notice(f"  - {_log_value(result['file'])}: ERROR: {_log_value(result['error'])}")
             continue
-        print(f"  - {_log_value(result['file'])}", file=sys.stderr)
+        _notice(f"  - {_log_value(result['file'])}")
         for match in result["matched_rules"]:
             fields = " ".join(
                 f"{key}={_log_value(match[key])}"
                 for key in ("rule", "namespace", "uuid", "rule_url")
                 if match[key]
             )
-            print(f"      * {fields}", file=sys.stderr)
+            _notice(f"      * {fields}")
             if match["meta"]:
-                print(
-                    f"        meta={_log_value(json.dumps(match['meta']))}",
-                    file=sys.stderr,
-                )
+                _notice(f"        meta={_log_value(json.dumps(match['meta']))}")
 
 
-def run_command(command: str) -> int:
-    """Run a user-supplied Suricata command without shell expansion, returning its status."""
-    parts = shlex.split(command)
+def scan_suricata(capture: Path, rules: list[RuleEntry]) -> int:
+    """Scan one offline capture with only the fetched signatures and stream fast.log alerts."""
+    with TemporaryDirectory() as folder:
+        source = Path(folder) / "scan.rules"
+        source.write_text(suricata_text(rules), encoding="utf-8")
+        command = ["suricata", "--init-errors-fatal", "--runmode", "single"]
+        command.extend(["--set", f"detect.sgh-mpm-caching-path={folder}"])
+        command.extend(["--set", "unix-command.enabled=no", "-l", folder, "-S", str(source)])
+        status = run_command([*command, "-r", str(capture.resolve())])
+        if status:
+            return status
+        alerts = Path(folder) / "fast.log"
+        if not alerts.is_file():
+            raise RuntimeError("Enable fast.log in the local Suricata configuration")
+        if not alerts.stat().st_size:
+            _notice("[+] No alerts.")
+        with alerts.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                print(_terminal_text(line.rstrip()))
+        return 0
+
+
+def run_command(command: str | list[str]) -> int:
+    """Run Suricata without a shell, reserving stdout for alerts in offline mode."""
+    parts = shlex.split(command) if isinstance(command, str) else command
     if not parts:
         raise ValueError("Empty Suricata command")
     result = subprocess.run(parts, capture_output=True, text=True, check=False)
     if result.stdout:
-        print(_terminal_text(result.stdout.rstrip()))
+        stream = sys.stdout if isinstance(command, str) else sys.stderr
+        print(_terminal_text(result.stdout.rstrip()), file=stream)
     if result.stderr:
-        print(_terminal_text(result.stderr.rstrip()), file=sys.stderr)
+        _notice(_terminal_text(result.stderr.rstrip()))
     return result.returncode
 
 
@@ -766,21 +782,10 @@ def _search_options(parser):
         if kind in {"yara", "suricata"}:
             description = f"Download {kind} rules to .{extension}"
         query.add_argument(f"-{name}", f"--{name}", dest=kind, metavar="QUERY", help=description)
-    search.add_argument(
-        "-f",
-        "--format",
-        "--rule-type",
-        type=parse_formats,
-        metavar="FORMAT",
-        help="Comma-separated formats for --search (default: all)",
-    )
-    search.add_argument(
-        "--limit",
-        "--max-rules",
-        type=int,
-        metavar="N",
-        help=f"Max matches before deduplication (default: {DEFAULT_MAX_RULES})",
-    )
+    formats_help = "Comma-separated formats for --search (default: all)"
+    search.add_argument("-f", "--format", "--rule-type", type=parse_formats, help=formats_help)
+    limit_help = f"Max matches before deduplication (default: {DEFAULT_MAX_RULES})"
+    search.add_argument("--limit", "--max-rules", type=int, metavar="N", help=limit_help)
     search.add_argument("--config", type=Path, help="Use this YAML configuration")
     search.add_argument("--api-base", help="Rulezet instance URL")
     search.add_argument("--timeout", type=int, help="HTTP timeout (seconds)")
@@ -808,13 +813,15 @@ def _output_options(parser):
     output.add_argument("-o", "--output-file", "--save", type=Path, help="One file")
 
     scan = parser.add_argument_group("YARA")
-    scan.add_argument("--run", type=Path, help="Scan a local file or directory")
+    scan.add_argument("--yarascan", dest="run", type=Path, metavar="PATH", help="Scan a local path")
+    scan.add_argument("--run", type=Path, help=argparse.SUPPRESS)
     scan.add_argument("--recursive", action="store_true", help="Include subdirectories")
     scan.add_argument("--scan-timeout", type=int, help="Seconds per file")
     scan.add_argument("--fast", action="store_true", help="Use YARA fast mode")
     scan.add_argument("--json", action="store_true", help="JSON scan report")
 
     install = parser.add_argument_group("Suricata")
+    install.add_argument("--suricatascan", type=Path, metavar="PCAP", help="Scan a local capture")
     install.add_argument(
         "--suricata-rules-dir", type=Path, help="Ensure this rules directory exists"
     )
@@ -856,18 +863,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     implied = legacy.get(Path(sys.argv[0]).name)
     if args.format and shortcut and args.format != shortcut:
         parser.error("--format conflicts with the download shortcut")
-    default = "all"
-    if install:
-        default = "suricata"
-    elif args.run or (args.output_file and args.output_file.suffix.lower() in {".yar", ".yara"}):
-        default = "yara"
+    if args.suricatascan and (install or args.run):
+        parser.error("--suricatascan conflicts with YARA scans and Suricata deployment")
+    yara = args.run or (args.output_file and args.output_file.suffix.lower() in {".yar", ".yara"})
+    default = "suricata" if install or args.suricatascan else "yara" if yara else "all"
     args.format = args.format or shortcut or implied or default
-    if install and args.format != "suricata":
+    if (install or args.suricatascan) and args.format != "suricata":
         parser.error("Suricata actions require Suricata rules")
     if args.run and args.format != "yara":
-        parser.error("--run requires YARA rules")
+        parser.error("--yarascan requires YARA rules")
     if not args.run and (args.recursive or args.fast or args.json or args.scan_timeout is not None):
-        parser.error("YARA scan options require --run")
+        parser.error("YARA scan options require --yarascan")
     if args.limit is not None and not 1 <= args.limit <= sys.maxsize:
         parser.error("--limit must be a positive integer within the platform range")
     if args.scan_timeout is not None and args.scan_timeout <= 0:
@@ -891,10 +897,7 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
         for kind in args.format.split(","):
             remaining = limit - len(rules)
             if not remaining:
-                print(
-                    "[!] Rule limit reached before all formats were searched.",
-                    file=sys.stderr,
-                )
+                _notice("[!] Rule limit reached before all formats were searched.")
                 break
             client.per_page = min(settings["per_page"], remaining)
             for number, page in enumerate(client.search(args.search, kind, remaining), 1):
@@ -903,7 +906,7 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
                     list_rules(origins, len(rules) + 1, diagnostic=args.json)
                 rules.extend(page)
                 if args.download:
-                    print(f"[+] Page {number}: {len(rules)} rule(s) so far", file=sys.stderr)
+                    _notice(f"[+] Page {number}: {len(rules)} rule(s) so far")
     if args.output_file and any(rule.format == "plum" for rule in rules):
         raise ValueError("Plum requires one YAML file per rule. Use --save-dir DIR")
     if args.output_file and any(rule.format != rules[0].format for rule in rules):
@@ -918,26 +921,27 @@ def process_rules(args: argparse.Namespace, rules: list[RuleEntry], output_dir: 
     if args.suricata_rules_dir:
         args.suricata_rules_dir.mkdir(parents=True, exist_ok=True)
     target, folder = args.output_file, args.save_dir
-    if args.download and not (target or folder or args.print_rules or args.list_rules or args.run):
+    scanning = args.run or args.suricatascan
+    if args.download and not (target or folder or args.print_rules or args.list_rules or scanning):
         default = output_path(args.search, output_dir, args.format)
-        if args.format == "plum":
-            folder = default
-        else:
-            target = default
+        folder, target = (default, None) if args.format == "plum" else (None, default)
     if folder:
-        for path in save_rules(rules, folder, args.config):
-            print(f"[+] Saved: {_log_value(path)}", file=sys.stderr)
-    if target:
-        unique = {}
+        for path in save_rules(rules, folder, args.config, args.suricatascan):
+            _notice(f"[+] Saved: {_log_value(path)}")
+    unique = {}
+    if target or args.suricatascan:
         for rule in rules:
             unique.setdefault(rule.content, rule)
+    if target:
         write_file(target, aggregate(list(unique.values())), rules[0].format, args.config)
-        quiet = args.print_rules or args.list_rules or args.json
+        quiet = args.print_rules or args.list_rules or args.json or args.suricatascan
         stream = sys.stdout if args.download and not quiet else sys.stderr
         summary = f"[+] Saved {len(unique)} unique {rules[0].format} rules"
         print(f"{summary} to {_log_value(target)}", file=stream)
     if args.run:
         run_scan(rules, args)
+    if args.suricatascan:
+        return scan_suricata(args.suricatascan, list(unique.values()))
     return _run_commands(args)
 
 
@@ -947,10 +951,7 @@ def _run_commands(args: argparse.Namespace) -> int:
         if command:
             status = run_command(command)
             if status:
-                print(
-                    f"[!] {label} command failed with exit code {status}",
-                    file=sys.stderr,
-                )
+                _notice(f"[!] {label} command failed with exit code {status}")
                 return status
     return 0
 
@@ -959,8 +960,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI, preserving the legacy search and download no-match exit codes."""
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
-        print("List matching rules and their sources")
-        print("  ./rulezet.py --search quakbot --list")
+        print("List matching rules and their sources\n  ./rulezet.py --search quakbot --list")
         print("\nSave matching YARA rules to one file")
         print("  ./rulezet.py --search quakbot --format yara --save quakbot.yar")
         print("\nTopics: ./rulezet.py help search | ./rulezet.py help output")
@@ -973,23 +973,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     args = parse_args(argv)
     try:
+        capture = args.suricatascan
+        if capture and not capture.is_file():
+            raise ValueError(f"Expected a PCAP file: {capture}")
+        if capture and args.output_file and capture.resolve() == args.output_file.resolve():
+            raise ValueError("Cannot overwrite the capture with --save")
         args.config = args.config or find_config()
         settings = load_config(args.config, args)
         rules = fetch_rules(args, settings)
         label = "" if args.format == "all" else args.format + " "
         if not rules:
-            print(f"[!] No matching {label}rules found", file=sys.stderr)
+            _notice(f"[!] No matching {label}rules found")
             return 0 if args.download else 2
-        print(
-            f"[+] Found {len(rules)} {label}rule(s) for search={_log_value(args.search)!r}",
-            file=sys.stderr,
-        )
+        _notice(f"[+] Found {len(rules)} {label}rule(s) for search={_log_value(args.search)!r}")
         return process_rules(args, rules, settings["output_dir"])
     except requests.RequestException as exc:
-        print(f"Error: Rulezet request failed ({type(exc).__name__})", file=sys.stderr)
+        _notice(f"Error: Rulezet request failed ({type(exc).__name__})")
         return 1
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"Error: {_log_value(exc)}", file=sys.stderr)
+        _notice(f"Error: {_log_value(exc)}")
         return 1
 
 

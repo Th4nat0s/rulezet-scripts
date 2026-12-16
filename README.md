@@ -5,10 +5,10 @@
 # rulezet-scripts
 
 Use [rulezet.py](rulezet.py) to search [Rulezet](https://rulezet.org/),
-export detection rules, scan local files with YARA or update Suricata.
+export detection rules, scan files with YARA and inspect captures with Suricata.
 Public searches work without an API key or configuration file.
 
-[Quick start](#quick-start) · [Search examples](#search-examples) · [Formats](#supported-formats) · [Configuration](#optional-configuration) · [YARA](#scan-with-yara) · [Suricata](#validate-and-reload-suricata) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Search examples](#search-examples) · [Formats](#supported-formats) · [Configuration](#optional-configuration) · [YARA](#scan-with-yara) · [Suricata](#scan-a-capture-with-suricata) · [Changelog](CHANGELOG.md)
 
 ![Rulezet terminal demo showing an EICAR search, the Trellix rule and a local YARA match](docs/images/rulezet-eicar.gif)
 
@@ -264,10 +264,10 @@ Use `--save-dir` for mixed results. Each filename includes the title and
 UUID when available. A combined file (`-o` or `--output-file`) requires
 a single format and keeps the first copy of each distinct source in search
 order. A shortcut such as `-yara nemesiis` downloads a combined file by
-default. Adding `--list`, `--print-rules`, `--save-dir` or `--run` suppresses
-that implicit download.
+default. Adding `--list`, `--print-rules`, `--save-dir`, `--yarascan` or `--suricatascan`
+suppresses that implicit download.
 
-`--run` and output paths ending in `.yar` or `.yara` imply YARA.
+`--yarascan` and output paths ending in `.yar` or `.yara` imply YARA.
 Suricata-specific actions imply Suricata.
 
 ## Supported formats
@@ -289,7 +289,7 @@ YARA downloads include a source link per rule. Suricata metadata stays in
 comments. Combined ATR, Sigma and Kunai exports separate documents with `---`. Other combined files
 concatenate source texts for review. Use `--save-dir` when a tool expects
 one document or script per file. Exports preserve rule names and dependencies.
-Only YARA supports local scanning.
+Use YARA for files and directories and Suricata for offline packet captures.
 
 ## Optional configuration
 
@@ -353,13 +353,16 @@ Relative output paths use the working directory. `-o` overrides `output_dir`.
 
 ## Scan with YARA
 
+Use `--yarascan PATH` to scan a local file or directory with the matching rules.
+Existing scripts can still use `--run`.
+
 Install the optional binding in the same Python environment.
 
 ```bash
 python -m pip install yara-python
 ./rulezet.py --search CVE-2025-53521 --format yara --print-rules
-./rulezet.py --search CVE-2025-53521 --run /path/to/file
-./rulezet.py --search CVE-2025-53521 --run /path/to/dir --recursive --fast --scan-timeout 30 --json
+./rulezet.py --search CVE-2025-53521 --yarascan /path/to/file
+./rulezet.py --search CVE-2025-53521 --yarascan /path/to/dir --recursive --fast --scan-timeout 30 --json
 ```
 
 The scanner isolates duplicate rule names in separate namespaces, disables
@@ -368,6 +371,13 @@ only visits its top level unless you pass `--recursive`. The timeout applies
 per file. JSON output contains the target, matching files, rule identifiers,
 URLs, tags, metadata and per-file errors. With `--json`, progress and
 `--list` or `--print-rules` go to stderr so stdout contains only the JSON report.
+
+A `RuntimeWarning: too many matches for string` means that a pattern
+occurred too often in the scanned data. YARA continues scanning, but counts
+and offsets for that pattern may be incomplete. The warning alone does
+not mean the rule matched. Look for `rule=...` in the report. The CLI's
+`--limit` controls how many rules are collected, not how many occurrences
+YARA records. See [YARA scan warnings](https://yara.readthedocs.io/en/stable/yarapython.html).
 
 ### Test YARA with EICAR
 
@@ -380,12 +390,32 @@ quarantine it. The test file is not included in this repository.
 ```bash
 ./rulezet.py --yara eicar --list
 ./rulezet.py --yara TRELLIX_ARC_Malw_Eicar --print-rules
-./rulezet.py --yara TRELLIX_ARC_Malw_Eicar --run eicar.com.txt
+./rulezet.py --yara TRELLIX_ARC_Malw_Eicar --yarascan eicar.com.txt
 ```
 
 Look for `rule=TRELLIX_ARC_Malw_Eicar` under the filename. The CLI
 downloads the rule and scans the file locally. The match in this demo
 confirms that YARA recognized the test pattern.
+
+## Scan a capture with Suricata
+
+Install the `suricata` executable on your `PATH` and enable the standard
+`fast.log` output in its local configuration. Run as an unprivileged user.
+The capture stays on your machine.
+
+```bash
+./rulezet.py --suricata quakbot --list --limit 10
+./rulezet.py --suricata quakbot --suricatascan capture.pcap
+./rulezet.py --search quakbot --suricatascan capture.pcap > alerts.txt
+```
+
+Both scan commands select Suricata rules. The CLI passes the capture to
+`suricata -r` and loads only the collected signatures with `-S`. It prints
+alerts to stdout and diagnostics to stderr. Temporary rules and logs are
+removed after the scan. Use `--save rules.rules` to keep a copy of the rules.
+
+A scan leaves the running service alone. Run deployment commands separately.
+The `--recursive`, `--fast`, `--scan-timeout` and `--json` options apply to YARA only.
 
 ## Validate and reload Suricata
 
