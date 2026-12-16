@@ -67,6 +67,7 @@ Help works offline without a configuration file.
 | Capability | Without a key | With a key |
 | --- | --- | --- |
 | Search titles, descriptions, UUIDs and authors | Yes | Yes |
+| Exclude rules locally with `--exclude-rule` | Yes | Yes |
 | Filter by author with `--author` | Yes | Yes |
 | Select one or more formats with `--format` and cap results with `--limit` | Yes | Yes |
 | Search inside rule code | No | Yes, included in the default search |
@@ -378,6 +379,27 @@ and offsets for that pattern may be incomplete. The warning alone does
 not mean the rule matched. Look for `rule=...` in the report. The CLI's
 `--limit` controls how many rules are collected, not how many occurrences
 YARA records. See [YARA scan warnings](https://yara.readthedocs.io/en/stable/yarapython.html).
+
+### Exclude rules for one command
+
+Use `--exclude-rule` with the YARA identifier from a warning, the Rulezet
+title or the UUID shown by `--print-rules`. Repeat it to exclude several
+entries. Quote titles that contain spaces or commas.
+
+```bash
+./rulezet.py --search cve-2026 --yarascan ./samples --recursive --scan-timeout 30 --exclude-rule CVE_2026_28466_OpenClaw_Malicious_Payload
+./rulezet.py --yara capa --yarascan ./samples --exclude-rule 49a8a34f-8808-4265-9d3f-db432e341514 --exclude-rule "Another rule title"
+```
+
+Matching uses the full value and ignores case. A name can match multiple
+entries. Use a UUID to select one. If a source contains several YARA rules,
+a matching identifier excludes that entire source.
+
+The CLI applies exclusions locally after `--limit` and before listing,
+exporting, compiling or scanning. Excluded entries still count toward the
+limit. A warning on stderr identifies any selector that matched nothing.
+This also works with `--suricatascan` using a Rulezet title or UUID.
+Excluding a rule removes its detection coverage for that command.
 
 ### Test YARA with EICAR
 

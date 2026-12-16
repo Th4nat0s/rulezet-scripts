@@ -29,13 +29,9 @@ DEFAULT_TIMEOUT = 30
 DEFAULT_MAX_RULES = 1000
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_SEARCH_BYTES = 512 * 1024 * 1024
-CONFIG_NAMES = {
-    "rulezet_config.yaml",
-    ".rulezet_config.yaml",
-    "config.yaml",
-    "config.example.yaml",
-    "rulezet_config.example.yaml",
-}
+CONFIG_FILES = ("rulezet_config.yaml", ".rulezet_config.yaml")
+LEGACY_FILES = ("config.yaml", "config.example.yaml")
+CONFIG_NAMES = {*CONFIG_FILES, *LEGACY_FILES, "rulezet_config.example.yaml"}
 FORMATS = {
     "yara": "yar",
     "suricata": "rules",
@@ -64,18 +60,9 @@ def _notice(message: str) -> None:
 def find_config() -> Path | None:
     """Prefer settings next to this script, then the user's home, independent of cwd."""
     folder = Path(__file__).resolve().parent
-    home = Path.home()
-    for path in (
-        folder / "rulezet_config.yaml",
-        folder / ".rulezet_config.yaml",
-        home / ".rulezet_config.yaml",
-        home / "rulezet_config.yaml",
-        folder / "config.yaml",  # Previous CLI layout
-        folder / "config.example.yaml",
-    ):
-        if path.is_file():
-            return path
-    return None
+    locations = ((folder, CONFIG_FILES), (Path.home(), CONFIG_FILES[::-1]), (folder, LEGACY_FILES))
+    paths = (root / name for root, names in locations for name in names)
+    return next((path for path in paths if path.is_file()), None)
 
 
 def _integer(value: object) -> bool:
@@ -317,15 +304,10 @@ class Rulezet:
                 data = json.loads(value)
                 if data["identity"]["uuid"] == rule.uuid and isinstance(data["content"], dict):
                     return rule._replace(**origin(data["content"]))
-        except (
-            requests.RequestException,
-            KeyError,
-            TypeError,
-            RecursionError,
-            UnicodeError,
-            json.JSONDecodeError,
-        ):
-            return rule
+        except (requests.RequestException, KeyError, TypeError, RecursionError):
+            pass
+        except (UnicodeError, json.JSONDecodeError):
+            pass
         return rule
 
     def _fetch_page(self, query: str, kind: str, page: int) -> dict:
@@ -673,10 +655,9 @@ def run_scan(rules: list[RuleEntry], args: argparse.Namespace) -> None:
     """Scan with usable YARA rules and emit JSON or a human-readable report."""
     compiled, skipped, entries = compile_yara_rules(rules)
     for rule in skipped:
-        print(
+        _notice(
             f"[!] Skipping {_log_value(rule['title'])!r} "
             f"uuid={_log_value(rule['uuid'])!r}: {_log_value(rule['error'])}",
-            file=sys.stderr,
         )
     report = scan_with_yara(compiled, entries, args)
     if args.json:
@@ -791,17 +772,13 @@ def _search_options(parser):
     search.add_argument("--timeout", type=int, help="HTTP timeout (seconds)")
     search.add_argument("--insecure", action="store_true", help="Skip TLS checks")
     search.add_argument("--author", help="Author name (public or authenticated)")
-    private = parser.add_argument_group("Search filters requiring api_key")
+    skip_help = "Skip a UUID, exact title or YARA name locally (repeatable)"
+    search.add_argument("--exclude-rule", action="append", metavar="UUID_OR_NAME", help=skip_help)
+    private = parser.add_argument_group("Search filters requiring api_key").add_argument
     for name in ("tags", "license", "source"):
-        private.add_argument(
-            "--" + name, type=_values, action="extend", help="Comma-separated values"
-        )
-    private.add_argument(
-        "--exact-match", action="store_true", help="Exact title or case-sensitive content"
-    )
-    private.add_argument(
-        "--search-field", choices=("all", "title", "content"), help="Field to search"
-    )
+        private("--" + name, type=_values, action="extend", help="Comma-separated values")
+    private("--exact-match", action="store_true", help="Exact title or case-sensitive content")
+    private("--search-field", choices=("all", "title", "content"), help="Field to search")
 
 
 def _output_options(parser):
@@ -822,9 +799,7 @@ def _output_options(parser):
 
     install = parser.add_argument_group("Suricata")
     install.add_argument("--suricatascan", type=Path, metavar="PCAP", help="Scan a local capture")
-    install.add_argument(
-        "--suricata-rules-dir", type=Path, help="Ensure this rules directory exists"
-    )
+    install.add_argument("--suricata-rules-dir", type=Path, help="Ensure rules directory exists")
     install.add_argument("--test-command", help="Validate after writing rules")
     install.add_argument("--reload-command", help="Reload after successful validation")
 
@@ -855,6 +830,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args.download = shortcut is not None
     if shortcut:
         args.search = getattr(args, shortcut)
+    args.exclude_rule = [item.strip() for item in args.exclude_rule or ()]
+    if "" in args.exclude_rule:
+        parser.error("--exclude-rule cannot be blank")
     args.search = args.search.strip()
     if not args.search:
         parser.error("Provide a non-empty search query")
@@ -881,10 +859,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+def _excluded(rule, selectors, matched):
+    """Match whole Rulezet entries, ignoring YARA declarations in comments and strings."""
+    names = {rule.uuid.casefold(), rule.title.strip().casefold()}
+    if rule.format == "yara":
+        tokens = r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\brule\s+(\w+)'
+        names.update(m[1].casefold() for m in re.finditer(tokens, rule.content) if m[1])
+    hits = selectors & names
+    matched.update(hits)
+    return bool(hits)
+
+
 def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
     """Collect all pages before allowing file writes or Suricata commands."""
     rules = []
-    limit = settings["max_rules"]
+    remaining = settings["max_rules"]
+    excluded = {item.casefold() for item in args.exclude_rule}
+    matched = set()
     with requests.Session() as session:
         session.verify = not args.insecure
         client = Rulezet(
@@ -895,18 +886,25 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
             filters=_filters(args, settings.get("api_key")),
         )
         for kind in args.format.split(","):
-            remaining = limit - len(rules)
             if not remaining:
                 _notice("[!] Rule limit reached before all formats were searched.")
                 break
             client.per_page = min(settings["per_page"], remaining)
             for number, page in enumerate(client.search(args.search, kind, remaining), 1):
+                remaining -= len(page)
+                if excluded:
+                    page = [r for r in page if not _excluded(r, excluded, matched)]
                 if args.list_rules:
                     origins = (client.with_origin(rule) for rule in page)
                     list_rules(origins, len(rules) + 1, diagnostic=args.json)
                 rules.extend(page)
                 if args.download:
                     _notice(f"[+] Page {number}: {len(rules)} rule(s) so far")
+    if matched:
+        _notice(f"[+] Excluded {settings['max_rules'] - remaining - len(rules)} rule(s)")
+    for selector in args.exclude_rule:
+        if selector.casefold() not in matched:
+            _notice(f"[!] No collected rule matched --exclude-rule {_log_value(selector)!r}")
     if args.output_file and any(rule.format == "plum" for rule in rules):
         raise ValueError("Plum requires one YAML file per rule. Use --save-dir DIR")
     if args.output_file and any(rule.format != rules[0].format for rule in rules):

@@ -6,6 +6,7 @@
 
 ### Added
 
+- Exclude rules by UUID, title or YARA identifier with repeatable `--exclude-rule` options.
 - Scan a local packet capture with `--suricatascan PCAP` and print Suricata alerts.
 - Show a local EICAR detection in an animated CLI demo.
 - Group query options under `help search` and output, scan and Suricata
